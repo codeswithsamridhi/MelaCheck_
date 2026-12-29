@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>MelaCheck Skin Lesion Classifier</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap');
+        body { font-family: 'Inter', sans-serif; background-color: #f7f7f9; }
+        #drop-area {
+            border: 4px dashed #a0a0a0;
+            border-radius: 1rem;
+            transition: all 0.2s ease-in-out;
+        }
+        #drop-area.highlight {
+            border-color: #10b981; /* Tailwind green-500 */
+            background-color: #ecfdf5; /* Tailwind green-50 */
+        }
+        .prediction-class {
+            transition: all 0.3s ease-in-out;
+        }
+    </style>
+</head>
+<body class="p-4 sm:p-8 flex items-center justify-center min-h-screen">
+
+    <div class="w-full max-w-2xl bg-white shadow-xl rounded-2xl p-6 sm:p-10">
+        <h1 class="text-3xl sm:text-4xl font-bold text-gray-800 mb-2 text-center">
+            MelaCheck 🔬
+        </h1>
+        <p class="text-center text-gray-500 mb-6">
+            Fine-tuned VGG16 Model for Skin Lesion Classification.
+        </p>
+
+        <div id="status" class="text-center text-sm font-medium text-gray-600 mb-4 h-6">
+            Loading Model... Please wait.
+        </div>
+
+        <!-- Drop Area -->
+        <div id="drop-area" class="flex flex-col items-center justify-center p-8 h-64 cursor-pointer hover:border-gray-500">
+            <svg class="w-12 h-12 text-gray-400 mb-2" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"></path></svg>
+            <p class="text-gray-500 font-semibold text-lg">Drag & Drop Image Here</p>
+            <p class="text-gray-400 text-sm mt-1">or click to select a file (JPG, PNG)</p>
+            <input type="file" id="fileElem" accept="image/*" class="hidden">
+        </div>
+
+        <div class="mt-8 grid grid-cols-1 sm:grid-cols-2 gap-6">
+            <!-- Image Preview -->
+            <div class="bg-gray-50 p-4 rounded-xl shadow-inner flex items-center justify-center h-full">
+                <canvas id="previewCanvas" class="max-w-full max-h-full rounded-lg shadow-md border border-gray-200" style="display:none;"></canvas>
+                <div id="placeholder" class="text-gray-400 text-center">Image Preview</div>
+            </div>
+
+            <!-- Prediction Result -->
+            <div class="p-4 bg-indigo-50 rounded-xl shadow-lg border border-indigo-200 flex flex-col justify-between">
+                <div class="text-lg font-semibold text-gray-700 mb-3 border-b pb-2">
+                    Predicted Diagnosis
+                </div>
+                <div id="result-container" class="space-y-3">
+                    <!-- Results will be inserted here -->
+                    <p class="text-gray-500 italic">Drop an image to run analysis.</p>
+                </div>
+            </div>
+        </div>
+
+    </div>
+
+    <script>
+        const IMAGE_SIZE = 64; // Must match the Python model's input size
+        let model;
+        const LABELS = ['Actinic Keratoses (akiec)', 'Basal Cell Carcinoma (bcc)', 'Benign Keratosis-like Lesions (bkl)', 'Dermatofibroma (df)', 'Melanoma (mel)', 'Melanocytic Nevi (nv)', 'Vascular Lesions (vasc)'];
+        const COLORS = ['text-red-600', 'text-pink-600', 'text-yellow-600', 'text-gray-600', 'text-red-900', 'text-green-600', 'text-blue-600'];
+
+        const dropArea = document.getElementById('drop-area');
+        const fileElem = document.getElementById('fileElem');
+        const statusElem = document.getElementById('status');
+        const previewCanvas = document.getElementById('previewCanvas');
+        const resultContainer = document.getElementById('result-container');
+        const placeholder = document.getElementById('placeholder');
+        const ctx = previewCanvas.getContext('2d');
+
+        // --- Model Loading ---
+        async function loadModel() {
+            statusElem.textContent = 'Model Loading...';
+            try {
+                // Load model from the server-rooted path
+                const modelPath = '/final_keras_model/model.json'; 
+                model = await tf.loadLayersModel(modelPath, { strict: false });
+                statusElem.textContent = 'Model Ready. Drop Image to Analyze.';
+                statusElem.classList.add('text-green-600');
+                statusElem.classList.remove('text-gray-600');
+            } catch (error) {
+                console.error("Model Load Error:", error);
+                statusElem.textContent = 'ERROR: Model failed to load. Check console.';
+                statusElem.classList.add('text-red-600');
+            }
+        }
+
+        // --- Prediction ---
+        async function predict(imgData) {
+            if (!model) {
+                statusElem.textContent = 'Model not ready.';
+                return;
+            }
+            
+            statusElem.textContent = 'Analyzing image...';
+            
+            // 1. Convert canvas image data to a Tensor
+            let tensor = tf.browser.fromPixels(imgData);
+
+            // 2. Preprocess (Resize, Normalize, Expand Dimensions)
+            tensor = tf.image.resizeBilinear(tensor, [IMAGE_SIZE, IMAGE_SIZE])
+                             .toFloat()
+                             .div(255.0) // Normalize
+                             .expandDims(); // Add batch dimension (1, 64, 64, 3)
+
+            // 3. Make Prediction
+            const predictions = await model.predict(tensor).data();
+
+            // 4. Get Top 3 Results
+            const topK = Array.from(predictions)
+                .map((probability, index) => ({ probability, index }))
+                .sort((a, b) => b.probability - a.probability)
+                .slice(0, 3);
+            
+            // 5. Display Results
+            resultContainer.innerHTML = '';
+            topK.forEach(item => {
+                const label = LABELS[item.index];
+                const probability = (item.probability * 100).toFixed(2);
+                
+                const barWidth = `${item.probability * 100}%`;
+                const colorClass = COLORS[item.index] || 'text-gray-600';
+
+                const html = `
+                    <div class="prediction-class p-2 rounded-md bg-white shadow-md">
+                        <div class="flex justify-between font-semibold text-sm">
+                            <span class="${colorClass}">${label}</span>
+                            <span class="${colorClass}">${probability}%</span>
+                        </div>
+                        <div class="h-2 mt-1 rounded-full bg-gray-200">
+                            <div class="h-2 rounded-full" style="width: ${barWidth}; background-color: ${getBarColor(item.index)}"></div>
+                        </div>
+                    </div>
+                `;
+                resultContainer.innerHTML += html;
+            });
+
+            statusElem.textContent = 'Analysis Complete.';
+        }
+
+        function getBarColor(index) {
+            const hexColors = ['#dc2626', '#c026d3', '#ca8a04', '#6b7280', '#991b1b', '#059669', '#3b82f6']; // Tailwind equivalents
+            return hexColors[index] || '#6b7280';
+        }
+
+
+        // --- Drag and Drop Handlers ---
+        ['dragenter', 'dragover', 'dragleave', 'drop'].forEach(eventName => {
+            dropArea.addEventListener(eventName, preventDefaults, false);
+        });
+
+        function preventDefaults(e) {
+            e.preventDefault();
+            e.stopPropagation();
+        }
+
+        ['dragenter', 'dragover'].forEach(eventName => {
+            dropArea.addEventListener(eventName, highlight, false);
+        });
+
+        ['dragleave', 'drop'].forEach(eventName => {
+            dropArea.addEventListener(eventName, unhighlight, false);
+        });
+
+        function highlight() {
+            dropArea.classList.add('highlight');
+        }
+
+        function unhighlight() {
+            dropArea.classList.remove('highlight');
+        }
+
+        dropArea.addEventListener('drop', handleDrop, false);
+        dropArea.addEventListener('click', () => fileElem.click(), false);
+        fileElem.addEventListener('change', handleFileSelect, false);
+
+        function handleDrop(e) {
+            let dt = e.dataTransfer;
+            let files = dt.files;
+            handleFiles(files);
+        }
+
+        function handleFileSelect(e) {
+            handleFiles(e.target.files);
+        }
+
+        function handleFiles(files) {
+            if (files.length === 0) return;
+            const file = files[0];
+            
+            if (!file.type.match('image.*')) {
+                statusElem.textContent = 'Please drop an image file.';
+                return;
+            }
+
+            const reader = new FileReader();
+            reader.onload = function(e) {
+                const img = new Image();
+                img.onload = function() {
+                    // Update Canvas size to match image aspect ratio for preview
+                    previewCanvas.width = img.width;
+                    previewCanvas.height = img.height;
+                    
+                    ctx.drawImage(img, 0, 0, img.width, img.height);
+                    
+                    previewCanvas.style.display = 'block';
+                    placeholder.style.display = 'none';
+
+                    predict(previewCanvas); // Pass canvas element for prediction
+                };
+                img.src = e.target.result;
+            };
+            reader.readAsDataURL(file);
+        }
+
+        // Initialize model loading when the page is ready
+        window.onload = loadModel;
+    </script>
+</body>
+</html>
